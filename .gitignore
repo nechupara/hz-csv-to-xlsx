@@ -1,2 +1,32 @@
+# Built binary
 /hz-csv-to-xlsx
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries and coverage
+*.test
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Go workspace files (local only)
+go.work
+go.work.sum
+
+# Environment files
+.env
+
+# Temp files left by an interrupted conversion
 *.xlsx.tmp
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
