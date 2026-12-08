@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +19,26 @@ func writeCSV(t *testing.T, content string) (csvPath, xlsxPath string) {
 		t.Fatal(err)
 	}
 	return csvPath, filepath.Join(dir, "in.xlsx")
+}
+
+// convert runs Convert in the default (error on oversized values) mode.
+func convert(csvPath, xlsxPath string, delim rune) error {
+	_, err := Convert(context.Background(), csvPath, xlsxPath, Options{Delimiter: delim})
+	return err
+}
+
+func readCell(t *testing.T, xlsxPath, ref string) string {
+	t.Helper()
+	f, err := excelize.OpenFile(xlsxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	v, err := f.GetCellValue(sheetName, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 func TestCellLimit(t *testing.T) {
@@ -139,5 +160,55 @@ func TestParseDelimiter(t *testing.T) {
 		if _, err := parseDelimiter(in); err == nil {
 			t.Errorf("%q: want error", in)
 		}
+	}
+}
+
+func TestTruncateMode(t *testing.T) {
+	tests := []struct {
+		name, value, want string
+	}{
+		{"ascii", strings.Repeat("a", maxCellChars+10), strings.Repeat("a", maxCellChars)},
+		{"cyrillic", strings.Repeat("ж", maxCellChars+1), strings.Repeat("ж", maxCellChars)},
+		// 32766 units of 'a' + emoji (2 units) would be 32768: the emoji must
+		// be dropped whole, not split into half a surrogate pair.
+		{"no split surrogate", strings.Repeat("a", maxCellChars-1) + "😀", strings.Repeat("a", maxCellChars-1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			csvPath, xlsxPath := writeCSV(t, "id;text\n1;\""+tt.value+"\"\n2;short\n")
+			res, err := Convert(context.Background(), csvPath, xlsxPath, Options{Delimiter: ';', Overflow: OverflowTruncate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Rows != 3 || len(res.Truncated) != 1 || res.Truncated[0].ref != "B2" {
+				t.Errorf("result = %+v", res)
+			}
+			if got := readCell(t, xlsxPath, "B2"); got != tt.want {
+				t.Errorf("B2 has %d UTF-16 units, want %d", utf16Len(got), utf16Len(tt.want))
+			}
+			if got := readCell(t, xlsxPath, "B3"); got != "short" {
+				t.Errorf("B3 = %q", got)
+			}
+		})
+	}
+}
+
+func TestConvertCancel(t *testing.T) {
+	csvPath, xlsxPath := writeCSV(t, strings.Repeat("a;b\n", progressEvery*2))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Convert(ctx, csvPath, xlsxPath, Options{Delimiter: ';'}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if fileExists(xlsxPath) {
+		t.Error("xlsx must not be written")
+	}
+}
+
+func TestReadFirstLine(t *testing.T) {
+	csvPath, _ := writeCSV(t, "\xEF\xBB\xBFa;\"b\";c\r\n1;2;3\n")
+	got, err := readFirstLine(csvPath, 1024)
+	if err != nil || got != `a;"b";c` {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
